@@ -186,3 +186,14 @@ Forecast availability must remain conditional on the reporting quality and eligi
 ---
 
 MandiMitra is being developed as a practical agricultural market intelligence project, with an emphasis on traceable data processing, honest model evaluation, and useful forecasts rather than inflated performance claims.
+
+
+## Existing Application
+
+The MandiMitra Streamlit application is preserved in
+[app/](app/), with its interface screenshots in
+[screenshots/](screenshots/).
+
+Its original architecture, features, and model evaluation
+findings are documented in
+[Original Application Documentation](docs/ORIGINAL_APPLICATION_README.md).

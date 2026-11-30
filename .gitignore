@@ -47,5 +47,7 @@ Thumbs.db
 *.tmp
 .pytest_cache/
 
-# Local environment snapshot
-/requirements.txt
+# Additional legacy environment and temporary directories
+env/
+ENV/
+**/.tmp/
