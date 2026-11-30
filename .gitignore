@@ -1,0 +1,51 @@
+# ==========================================
+# Secrets
+# ==========================================
+.env
+.env.*
+!.env.example
+
+# ==========================================
+# Python environments
+# ==========================================
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# ==========================================
+# Jupyter temporary files
+# ==========================================
+.ipynb_checkpoints/
+
+# ==========================================
+# Local datasets and generated databases
+# Keep all data outside Git initially.
+# ==========================================
+/data/
+
+# ==========================================
+# Generated reports and model evaluations
+# Production model artifacts will be
+# handled separately for cloud deployment.
+# ==========================================
+/reports/
+
+# ==========================================
+# Local development settings
+# ==========================================
+.vscode/
+
+# ==========================================
+# Temporary files
+# ==========================================
+*.log
+.DS_Store
+Thumbs.db
+# Backup and temporary files
+*.bak
+*.tmp
+.pytest_cache/
+
+# Local environment snapshot
+/requirements.txt
