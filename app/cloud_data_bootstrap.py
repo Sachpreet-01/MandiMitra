@@ -177,7 +177,37 @@ def _prepare_cloud_data(project_root_string: str, bundle_url: str) -> dict[str, 
         ]
         for path in historical_paths + forecast_paths:
             if not path.is_file():
-                raise FileNotFoundError(f"The downloaded data bundle is missing: {path.name}")
+                parent = path.parent
+                historical_dir = staging_dir / "historical"
+
+                try:
+                    parent_entries = (
+                        sorted(item.name for item in parent.iterdir())[:20]
+                        if parent.is_dir() else []
+                    )
+                except Exception as exc:
+                    parent_entries = [repr(exc)]
+
+                print("=== MANDIMITRA BUNDLE DIAGNOSTICS ===")
+                print("Staging directory:", staging_dir)
+                print("Staging exists:", staging_dir.is_dir())
+                print("Staging folders:", [
+                    item.name for item in staging_dir.iterdir()
+                ] if staging_dir.is_dir() else [])
+                print("Historical folder exists:", historical_dir.is_dir())
+                print("Historical file count:", sum(
+                    1 for item in historical_dir.iterdir() if item.is_file()
+                ) if historical_dir.is_dir() else 0)
+                print("Expected path:", repr(str(path)))
+                print("Expected parent exists:", parent.is_dir())
+                print("Parent contents:", parent_entries)
+
+                raise FileNotFoundError(
+                    f"Bundle diagnostic: expected={str(path)!r}; "
+                    f"staging_exists={staging_dir.is_dir()}; "
+                    f"historical_exists={historical_dir.is_dir()}; "
+                    f"parent_contents={parent_entries!r}"
+                )
 
         incremental_entries = list(manifest.get("incremental_files", []))
         for entry in incremental_entries:
