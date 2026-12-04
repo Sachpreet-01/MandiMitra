@@ -1239,16 +1239,19 @@ def render_forecast_explorer() -> None:
             label = f"{label} · {snapshot_path.name}"
         snapshot_labels[label] = str(snapshot_path)
 
-    st.sidebar.divider()
-    st.sidebar.subheader("Forecast filters")
-    snapshot_label = st.sidebar.selectbox(
-        "Saved snapshot",
+    st.markdown("#### Saved forecast snapshot")
+    snapshot_label = st.selectbox(
+        "Snapshot date",
         list(snapshot_labels.keys()),
         index=0,
         key="forecast_snapshot_selector",
-        help="Choose a saved batch of forecasts.",
+        help="Choose a saved forecast batch. The date is the snapshot date, not the forecast target date.",
+        width="stretch",
     )
     snapshot_path = Path(snapshot_labels[snapshot_label])
+
+    st.sidebar.divider()
+    st.sidebar.subheader("Forecast filters")
 
     try:
         forecasts = load_forecast_snapshot(str(snapshot_path), snapshot_path.stat().st_mtime_ns)
