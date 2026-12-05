@@ -101,32 +101,122 @@ The repository intentionally excludes `.env`, databases, Parquet datasets and mo
    python -m streamlit run app/mandimitra_app.py
    ```
 
+
+
 ## Data refresh and forecast pipeline
 
 Daily ingestion and forecast generation are operator-run batch processes. They are not executed when a user opens the hosted application.
 
-The current local workflow uses these project modules:
+Use the latest successfully processed market arrival date as the forecasting snapshot date. Do not assume that the current calendar date has finalized market observations available.
+
+### 1. Retrieve updated mandi prices
+
+First inspect the ingestion plan:
+
+```bash
+python -m src.ingestion.sync_current_prices --dry-run
+```
+
+After reviewing the selected dates, retrieve the data:
 
 ```bash
 python -m src.ingestion.sync_current_prices
-python scripts/build_forecasting_candidate_profile.py --as-of-date YYYY-MM-DD --write
-python scripts/build_latest_forecasting_features.py --as-of-date YYYY-MM-DD --write
-python scripts/run_forecasting_inference.py --as-of-date YYYY-MM-DD --write
 ```
 
-After ingestion, the successful ingestion run ID from `data/staging/current_price_sync/ingestion_manifest.csv` must be passed to the incremental modelling build:
+This retrieves missing and recently updated dates from the official historical API. Successful records are validated and written to staging. It does not directly modify the active modelling database.
+
+### 2. Build incremental modelling data
+
+Find the successful `Source_Run_ID` in:
+
+`data/staging/current_price_sync/ingestion_manifest.csv`
+
+First validate the selected ingestion batch:
+
+```bash
+python -m src.processing.build_incremental_modeling_data --ingestion-run-id <INGESTION_RUN_ID> --dry-run
+```
+
+Then process that batch:
 
 ```bash
 python -m src.processing.build_incremental_modeling_data --ingestion-run-id <INGESTION_RUN_ID>
 ```
 
-Forecast outcome monitoring can be run after the relevant finalized actual market prices become available:
+This builds source, canonical and conflict-aware modelling data, updates the processing manifest and rebuilds the active DuckDB database while preserving historical Parquet files.
+
+### 3. Build the forecasting candidate profile
+
+Run without `--write` first to inspect the candidate population and forecasting tiers:
+
+```bash
+python scripts/build_forecasting_candidate_profile.py --as-of-date YYYY-MM-DD
+```
+
+After validation, save the dated profile:
+
+```bash
+python scripts/build_forecasting_candidate_profile.py --as-of-date YYYY-MM-DD --write
+```
+
+### 4. Generate forecasting features
+
+Run the feature builder without `--write` to validate the feature rows and model schema:
+
+```bash
+python scripts/build_latest_forecasting_features.py --as-of-date YYYY-MM-DD
+```
+
+After validation, save the features:
+
+```bash
+python scripts/build_latest_forecasting_features.py --as-of-date YYYY-MM-DD --write
+```
+
+### 5. Generate forecasts
+
+Run inference without `--write` to inspect predictions and price-movement diagnostics:
+
+```bash
+python scripts/run_forecasting_inference.py --as-of-date YYYY-MM-DD
+```
+
+After reviewing the results, save the forecasts:
+
+```bash
+python scripts/run_forecasting_inference.py --as-of-date YYYY-MM-DD --write
+```
+
+Separate LightGBM models generate 1-day, 3-day and 7-day forecasts. Existing forecast archives are preserved. Inference does not retrain the models.
+
+### 6. Monitor forecast outcomes
+
+After finalized actual prices for forecast target dates become available, run the monitoring script without `--write`:
+
+```bash
+python scripts/monitor_forecast_outcomes.py --forecast-date YYYY-MM-DD
+```
+
+After reviewing the outcome coverage and metrics, preserve the monitoring snapshot:
 
 ```bash
 python scripts/monitor_forecast_outcomes.py --forecast-date YYYY-MM-DD --write
 ```
 
-The scripts preserve dated outputs and guard against accidental overwrites. Follow the project instructions and inspect each stage's validation output before proceeding to the next stage.
+The monitoring process matches forecasts with exact-date actual prices and evaluates MAE, RMSE and WAPE against the persistence baseline. Unavailable or ineligible actual observations are not treated as zero prices.
+
+### 7. Publish updated application data
+
+When a new snapshot is ready for deployment:
+
+```bash
+python scripts/build_streamlit_data_bundle.py --output PATH_TO_NEW_BUNDLE.zip
+```
+
+Verify the ZIP contents and integrity, upload it to a new GitHub Release, and update `DATA_BUNDLE_URL` in Streamlit Community Cloud Secrets.
+
+Always inspect each stage's validation output before proceeding. Use a new dated output filename for each release to avoid overwriting previous artifacts.
+
 
 ## Deployment
 
