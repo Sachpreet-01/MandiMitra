@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha1
 from math import isfinite
 from pathlib import Path
 import re
 import sys
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import altair as alt
 import duckdb
 import pandas as pd
 import streamlit as st
@@ -35,7 +36,11 @@ PREDICTIONS_DIRECTORY = (
     PROJECT_ROOT / "data" / "processed" / "inference" / "predictions"
 )
 PAGE_TITLE = "MandiMitra | Agricultural Market Intelligence"
-APP_TIMEZONE = ZoneInfo("Asia/Kolkata")
+
+try:
+    APP_TIMEZONE = ZoneInfo("Asia/Kolkata")
+except ZoneInfoNotFoundError:
+    APP_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
 
 st.set_page_config(
     page_title=PAGE_TITLE,
@@ -119,6 +124,7 @@ st.markdown(
         [data-testid="stSidebar"] {
             background: linear-gradient(180deg, #E8F0E5 0%, #F5F0E5 100%) !important;
             border-right: 1px solid #C5D5C4 !important;
+            min-width: 290px !important;
         }
 
         [data-testid="stSidebar"] [data-testid="stSidebarContent"] {
@@ -218,6 +224,12 @@ st.markdown(
             border-radius: 9px !important;
         }
 
+        [data-testid="stSidebar"] [data-testid="stDateInput"] input {
+            font-size: .84rem !important;
+            padding-left: .55rem !important;
+            padding-right: .55rem !important;
+        }
+
         [data-testid="stSidebar"] [data-testid="stCheckbox"] > label {
             background: #FFFDF8 !important;
             border: 1px solid #D5DFD1 !important;
@@ -275,16 +287,51 @@ st.markdown(
             border-radius: 15px;
             padding: 13px 15px;
             min-height: 100px;
+            overflow: visible !important;
             box-shadow: 0 8px 22px -22px rgba(18,61,46,.5);
         }
 
-        [data-testid="stMetricLabel"] {
+        [data-testid="stMetricLabel"],
+        [data-testid="stMetricLabel"] * {
             color: #46564B !important;
             font-weight: 700 !important;
+            white-space: normal !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
         }
 
-        [data-testid="stMetricValue"] {
+        [data-testid="stMetricValue"],
+        [data-testid="stMetricValue"] > div,
+        [data-testid="stMetricValue"] * {
             color: var(--mm-deep) !important;
+            font-size: clamp(1.1rem, 1.55vw, 1.65rem) !important;
+            line-height: 1.25 !important;
+            white-space: normal !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+            overflow-wrap: break-word !important;
+        }
+
+        /* Prevent truncation in main-area selectboxes (e.g., Snapshot date). */
+        .block-container [data-testid="stSelectbox"] {
+            min-width: 240px !important;
+        }
+
+        .block-container [data-testid="stSelectbox"] [data-baseweb="select"] > div {
+            min-width: 240px !important;
+        }
+
+        .block-container [data-testid="stSelectbox"] [data-baseweb="select"] > div > div:first-child {
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
+            overflow: visible !important;
+        }
+
+        .block-container [data-testid="stSelectbox"] [data-baseweb="select"] > div > div:first-child > div {
+            white-space: nowrap !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+            max-width: none !important;
         }
 
         [data-testid="stCaptionContainer"] {
@@ -381,6 +428,20 @@ def get_database_bounds() -> tuple[date, date, int]:
     )
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def get_commodities() -> list[str]:
+    """Return distinct canonical commodities from the active database."""
+    result = query_dataframe(
+        f"""
+        SELECT DISTINCT Canonical_Commodity AS value
+        FROM {VIEW_NAME}
+        WHERE Canonical_Commodity IS NOT NULL
+        ORDER BY value
+        """
+    )
+    return result["value"].dropna().astype(str).tolist()
+
+
 @st.cache_data(ttl=600, show_spinner=False, max_entries=256)
 def get_filter_options(
     column: str,
@@ -388,6 +449,7 @@ def get_filter_options(
     state: str | None = None,
     district: str | None = None,
     market: str | None = None,
+    variety: str | None = None,
 ) -> list[str]:
     """Return distinct values for an approved filter column."""
     allowed_columns = {
@@ -396,9 +458,18 @@ def get_filter_options(
     if column not in allowed_columns:
         raise ValueError(f"Unsupported filter column: {column}")
 
-    conditions = ["Canonical_Commodity = ?", "Modal_Price IS NOT NULL"]
+    conditions = [
+        "Canonical_Commodity = ?",
+        "Modal_Price IS NOT NULL",
+        "isfinite(Modal_Price)",
+    ]
     parameters: list[Any] = [commodity]
-    for field, value in [("State", state), ("District", district), ("Market", market)]:
+    for field, value in [
+        ("State", state),
+        ("District", district),
+        ("Market", market),
+        ("Variety", variety),
+    ]:
         if value is not None:
             conditions.append(f"{field} = ?")
             parameters.append(value)
@@ -431,6 +502,7 @@ def build_filter_query(
         "Canonical_Commodity = ?",
         "Arrival_Date BETWEEN ? AND ?",
         "Modal_Price IS NOT NULL",
+        "isfinite(Modal_Price)",
     ]
     parameters: list[Any] = [commodity, start_date, end_date]
     for column, value in [
@@ -446,6 +518,58 @@ def build_filter_query(
     if eligible_only:
         conditions.append("Forecast_Target_Eligible = TRUE")
     return " AND ".join(conditions), parameters
+
+
+@st.cache_data(ttl=300, show_spinner=False, max_entries=64)
+def query_market_overview(
+    where_clause: str,
+    query_parameters: tuple[Any, ...],
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Fetch summary statistics, daily trend, and recent records for Page 1."""
+    summary_sql = f"""
+        SELECT
+            COUNT(*) AS observation_count,
+            COUNT(DISTINCT (State, District, Market)) AS market_count,
+            COUNT(DISTINCT Arrival_Date) AS reporting_days,
+            MAX(Arrival_Date) AS latest_observation,
+            MEDIAN(Modal_Price) AS median_modal_price,
+            COUNT(*) FILTER (WHERE Has_Modal_Price_Conflict = TRUE) AS modal_conflict_rows,
+            COUNT(*) FILTER (WHERE Has_Range_Disagreement = TRUE) AS range_disagreement_rows
+        FROM {VIEW_NAME}
+        WHERE {where_clause}
+    """
+
+    trend_sql = f"""
+        SELECT
+            Arrival_Date,
+            MEDIAN(Modal_Price) AS Median_Modal_Price,
+            QUANTILE_CONT(Modal_Price, 0.25) AS Q1_Modal_Price,
+            QUANTILE_CONT(Modal_Price, 0.75) AS Q3_Modal_Price,
+            COUNT(*) AS Observation_Count,
+            COUNT(DISTINCT (State, District, Market)) AS Markets_Reporting
+        FROM {VIEW_NAME}
+        WHERE {where_clause}
+        GROUP BY Arrival_Date
+        ORDER BY Arrival_Date
+    """
+
+    records_sql = f"""
+        SELECT
+            Arrival_Date, State, District, Market, Variety, Grade,
+            Min_Price, Max_Price, Modal_Price, Forecast_Target_Eligible,
+            Price_Quality_Status, Has_Modal_Price_Conflict,
+            Has_Range_Disagreement, Source_Observation_Count
+        FROM {VIEW_NAME}
+        WHERE {where_clause}
+        ORDER BY Arrival_Date DESC, State, District, Market, Variety, Grade
+        LIMIT 500
+    """
+
+    params = list(query_parameters)
+    summary = query_dataframe(summary_sql, params)
+    trend = query_dataframe(trend_sql, params)
+    records = query_dataframe(records_sql, params)
+    return summary, trend, records
 
 
 @st.cache_data(ttl=300, show_spinner="Calculating mandi peer prices...", max_entries=24)
@@ -567,7 +691,16 @@ def section(kicker: str, title: str, description: str = "") -> None:
 def rupees(value: Any, decimals: int = 2) -> str:
     if value is None or pd.isna(value):
         return "n/a"
-    return f"₹{float(value):,.{decimals}f}"
+    numeric = float(value)
+    if not isfinite(numeric):
+        return "n/a"
+    return f"₹{numeric:,.{decimals}f}"
+
+
+def format_date(value: Any) -> str:
+    if value is None or pd.isna(value):
+        return "n/a"
+    return f"{pd.Timestamp(value):%d %b %Y}"
 
 
 def csv_download(frame: pd.DataFrame, filename: str, key: str, label: str) -> None:
@@ -585,7 +718,9 @@ def format_market_label(state: str, district: str, market: str) -> str:
 
 
 def metric_percentage(value: float | None) -> str:
-    return "n/a" if value is None or pd.isna(value) else f"{value:+.2f}%"
+    if value is None or pd.isna(value) or not isfinite(float(value)):
+        return "n/a"
+    return f"{float(value):+.2f}%"
 
 
 def percentage_above_median(frame: pd.DataFrame, column: str) -> float | None:
@@ -599,6 +734,7 @@ def percentage_above_median(frame: pd.DataFrame, column: str) -> float | None:
 # CALCULATOR DATA HELPERS
 # ============================================================
 
+
 @st.cache_data(ttl=300, show_spinner=False, max_entries=128)
 def get_calculator_series_options(
     commodity: str,
@@ -611,6 +747,7 @@ def get_calculator_series_options(
     conditions = [
         "Canonical_Commodity = ?",
         "Forecast_Target_Eligible = TRUE",
+        "Arrival_Date IS NOT NULL",
         "Modal_Price IS NOT NULL",
         "Modal_Price > 0",
         "isfinite(Modal_Price)",
@@ -647,6 +784,7 @@ def get_calculator_market_prices(
           AND Variety = ?
           AND Grade = ?
           AND Forecast_Target_Eligible = TRUE
+          AND Arrival_Date IS NOT NULL
           AND Modal_Price IS NOT NULL
           AND Modal_Price > 0
           AND isfinite(Modal_Price)
@@ -661,6 +799,9 @@ def get_calculator_market_prices(
     if frame.empty:
         return frame
     frame["Arrival_Date"] = pd.to_datetime(frame["Arrival_Date"], errors="coerce")
+    frame = frame.dropna(subset=["Arrival_Date"]).copy()
+    if frame.empty:
+        return frame
     for column in ["State", "District", "Market"]:
         frame[column] = frame[column].astype(str)
     frame["Label"] = frame["Market"] + " · " + frame["District"] + ", " + frame["State"]
@@ -698,15 +839,7 @@ def render_historical_market_explorer() -> None:
     st.sidebar.subheader("Market filters")
     st.sidebar.caption("Choose a commodity and narrow the market location.")
 
-    commodity_result = query_dataframe(
-        f"""
-        SELECT DISTINCT Canonical_Commodity AS value
-        FROM {VIEW_NAME}
-        WHERE Canonical_Commodity IS NOT NULL
-        ORDER BY value
-        """
-    )
-    commodity_options = commodity_result["value"].astype(str).tolist()
+    commodity_options = get_commodities()
     if not commodity_options:
         st.error("No commodities are available in the active database.")
         st.stop()
@@ -746,7 +879,12 @@ def render_historical_market_explorer() -> None:
     variety = None if variety_choice == "All varieties" else variety_choice
 
     grade_options = get_filter_options(
-        "Grade", commodity, state=state, district=district, market=market
+        "Grade",
+        commodity,
+        state=state,
+        district=district,
+        market=market,
+        variety=variety,
     )
     grade_choice = st.sidebar.selectbox("Grade", ["All grades"] + grade_options)
     grade = None if grade_choice == "All grades" else grade_choice
@@ -791,50 +929,12 @@ def render_historical_market_explorer() -> None:
         eligible_only=eligible_only,
     )
 
-    summary_sql = f"""
-        SELECT
-            COUNT(*) AS observation_count,
-            COUNT(DISTINCT (State, District, Market)) AS market_count,
-            COUNT(DISTINCT Arrival_Date) AS reporting_days,
-            MAX(Arrival_Date) AS latest_observation,
-            MEDIAN(Modal_Price) AS median_modal_price,
-            COUNT(*) FILTER (WHERE Has_Modal_Price_Conflict = TRUE) AS modal_conflict_rows,
-            COUNT(*) FILTER (WHERE Has_Range_Disagreement = TRUE) AS range_disagreement_rows
-        FROM {VIEW_NAME}
-        WHERE {where_clause}
-    """
-
-    trend_sql = f"""
-        SELECT
-            Arrival_Date,
-            MEDIAN(Modal_Price) AS Median_Modal_Price,
-            QUANTILE_CONT(Modal_Price, 0.25) AS Q1_Modal_Price,
-            QUANTILE_CONT(Modal_Price, 0.75) AS Q3_Modal_Price,
-            COUNT(*) AS Observation_Count,
-            COUNT(DISTINCT (State, District, Market)) AS Markets_Reporting
-        FROM {VIEW_NAME}
-        WHERE {where_clause}
-        GROUP BY Arrival_Date
-        ORDER BY Arrival_Date
-    """
-
-    records_sql = f"""
-        SELECT
-            Arrival_Date, State, District, Market, Variety, Grade,
-            Min_Price, Max_Price, Modal_Price, Forecast_Target_Eligible,
-            Price_Quality_Status, Has_Modal_Price_Conflict,
-            Has_Range_Disagreement, Source_Observation_Count
-        FROM {VIEW_NAME}
-        WHERE {where_clause}
-        ORDER BY Arrival_Date DESC, State, District, Market, Variety, Grade
-        LIMIT 500
-    """
-
     try:
         with st.spinner("Loading market overview..."):
-            summary = query_dataframe(summary_sql, query_parameters)
-            trend = query_dataframe(trend_sql, query_parameters)
-            records = query_dataframe(records_sql, query_parameters)
+            summary, trend, records = query_market_overview(
+                where_clause=where_clause,
+                query_parameters=tuple(query_parameters),
+            )
     except Exception as exc:
         st.error("The market query could not be completed.")
         st.exception(exc)
@@ -846,7 +946,7 @@ def render_historical_market_explorer() -> None:
         st.caption("No observations match these filters. Broaden the date range or location selection.")
         st.stop()
 
-    latest_observation = pd.Timestamp(summary_row["latest_observation"]).date()
+    latest_observation_text = format_date(summary_row["latest_observation"])
 
     section("MARKET SNAPSHOT", "Price overview")
     metric_columns = st.columns(4)
@@ -856,7 +956,7 @@ def render_historical_market_explorer() -> None:
     metric_columns[3].metric("Median modal price", rupees(summary_row["median_modal_price"]))
     st.caption(
         f"{start_date:%d %b %Y} – {end_date:%d %b %Y}"
-        f"  ·  Latest report: {latest_observation:%d %b %Y}"
+        f"  ·  Latest report: {latest_observation_text}"
     )
 
     conflict_rows = int(summary_row["modal_conflict_rows"] or 0)
@@ -874,14 +974,40 @@ def render_historical_market_explorer() -> None:
         trend = trend.copy()
         trend["Arrival_Date"] = pd.to_datetime(trend["Arrival_Date"])
         chart_data = trend[["Arrival_Date", "Median_Modal_Price"]].copy()
-        st.line_chart(
-            chart_data,
-            x="Arrival_Date",
-            y="Median_Modal_Price",
-            x_label="Arrival date",
-            y_label="Daily median modal price (₹ per quintal)",
-            use_container_width=True,
+        historical_chart = (
+            alt.Chart(chart_data)
+            .mark_line()
+            .encode(
+                x=alt.X(
+                    "Arrival_Date:T",
+                    title="Arrival date",
+                    axis=alt.Axis(
+                        tickCount={"interval": "week", "step": 2},
+                        format="%b %d",
+                        labelAngle=-30,
+                    ),
+                ),
+                y=alt.Y(
+                    "Median_Modal_Price:Q",
+                    title="Daily median modal price (₹ per quintal)",
+                ),
+                tooltip=[
+                    alt.Tooltip(
+                        "Arrival_Date:T",
+                        title="Arrival date",
+                        format="%d %b %Y",
+                    ),
+                    alt.Tooltip(
+                        "Median_Modal_Price:Q",
+                        title="Median modal price (₹)",
+                        format=",.2f",
+                    ),
+                ],
+            )
+            .properties(height=340)
         )
+
+        st.altair_chart(historical_chart, width="stretch")
         with st.expander("Daily trend statistics", expanded=False):
             display_trend = trend.rename(
                 columns={
@@ -893,7 +1019,17 @@ def render_historical_market_explorer() -> None:
                     "Markets_Reporting": "Markets reporting",
                 }
             )
-            st.dataframe(display_trend, use_container_width=True, hide_index=True)
+            st.dataframe(
+                display_trend,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Arrival date": st.column_config.DateColumn(format="DD MMM YYYY", width=135),
+                    "Median modal price (₹)": st.column_config.NumberColumn(format="₹%.2f"),
+                    "25th percentile (₹)": st.column_config.NumberColumn(format="₹%.2f"),
+                    "75th percentile (₹)": st.column_config.NumberColumn(format="₹%.2f"),
+                },
+            )
     else:
         st.caption("No daily observations are available for this selection.")
 
@@ -921,6 +1057,7 @@ def render_historical_market_explorer() -> None:
         if peer_history.empty:
             st.caption("No observations are available for this mandi and date range.")
         else:
+            peer_history = peer_history.copy()
             peer_history["Series_Label"] = (
                 peer_history["Variety"].astype(str) + " · " + peer_history["Grade"].astype(str)
             )
@@ -1012,7 +1149,7 @@ def render_historical_market_explorer() -> None:
                 y=["Selected mandi", f"{state} peers", "All-India peers"],
                 x_label="Arrival date",
                 y_label="Modal price (₹ per quintal)",
-                use_container_width=True,
+                width="stretch",
             )
 
             with st.expander("Premium or discount vs peers", expanded=False):
@@ -1030,7 +1167,7 @@ def render_historical_market_explorer() -> None:
                     y=[f"Vs {state} peers (%)", "Vs all-India peers (%)"],
                     x_label="Arrival date",
                     y_label="Difference from peer median (%)",
-                    use_container_width=True,
+                    width="stretch",
                 )
 
             peer_table = peer_series[[
@@ -1058,9 +1195,10 @@ def render_historical_market_explorer() -> None:
             with st.expander("Daily peer-comparison data", expanded=False):
                 st.dataframe(
                     peer_table,
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                     column_config={
+                        "Arrival date": st.column_config.DateColumn(format="DD MMM YYYY", width=135),
                         "Selected mandi modal price (₹)": st.column_config.NumberColumn(format="₹%.2f"),
                         f"{state} peer median (₹)": st.column_config.NumberColumn(format="₹%.2f"),
                         f"Premium / discount vs {state} (%)": st.column_config.NumberColumn(format="%.2f%%"),
@@ -1069,10 +1207,10 @@ def render_historical_market_explorer() -> None:
                     },
                 )
 
-            copy_key = (
-                f"peer_copy_{commodity}_{start_date:%Y%m%d}_{end_date:%Y%m%d}_"
-                f"{state}_{district}_{market}_{selected_series_label}_{eligible_only}"
-            )
+            copy_key = "peer_copy_" + sha1(
+                f"{commodity}|{start_date:%Y%m%d}|{end_date:%Y%m%d}|"
+                f"{state}|{district}|{market}|{selected_series_label}|{eligible_only}".encode("utf-8")
+            ).hexdigest()[:16]
             with st.expander("Copy peer data", expanded=False):
                 st.text_area(
                     "Copyable peer-comparison CSV (up to 500 newest rows)",
@@ -1092,6 +1230,8 @@ def render_historical_market_explorer() -> None:
     if records.empty:
         st.caption("No matching records are available.")
     else:
+        records = records.copy()
+        records["Arrival_Date"] = pd.to_datetime(records["Arrival_Date"])
         display_records = records.rename(
             columns={
                 "Arrival_Date": "Arrival date",
@@ -1107,9 +1247,10 @@ def render_historical_market_explorer() -> None:
         )
         st.dataframe(
             display_records,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
             column_config={
+                "Arrival date": st.column_config.DateColumn(format="DD MMM YYYY", width=135),
                 "Minimum price (₹)": st.column_config.NumberColumn(format="₹%.2f"),
                 "Maximum price (₹)": st.column_config.NumberColumn(format="₹%.2f"),
                 "Modal price (₹)": st.column_config.NumberColumn(format="₹%.2f"),
@@ -1124,7 +1265,7 @@ def render_historical_market_explorer() -> None:
 
     with st.expander("How to interpret this page", expanded=False):
         st.markdown(
-            f"""
+            """
             - **Modal price** is the reported modal price stored in the active conflict-aware market view.
             - The trend is the daily median across all observations matching the filters; it is not a single-mandi quote unless one mandi and one variety/grade are selected.
             - Same-state and all-India peer medians match the same commodity, variety, grade and arrival date. The selected mandi is excluded from both groups.
@@ -1223,33 +1364,51 @@ def render_forecast_explorer() -> None:
     )
 
     snapshot_paths = list_forecast_snapshot_paths()
+
     if not snapshot_paths:
-        st.caption("No saved forecast snapshots are available. Run the forecasting inference pipeline first.")
+        st.caption(
+            "No saved forecast snapshots are available. "
+            "Run the forecasting inference pipeline first."
+        )
         st.stop()
 
+    # Build the snapshot labels before displaying the selector.
     snapshot_labels: dict[str, str] = {}
+
     for snapshot_path in snapshot_paths:
         suffix = snapshot_path.stem.rsplit("_", 1)[-1]
+
         try:
-            snapshot_date = pd.to_datetime(suffix, format="%Y%m%d").date()
+            snapshot_date = pd.to_datetime(
+                suffix, format="%Y%m%d"
+            ).date()
             label = f"{snapshot_date:%d %b %Y}"
         except (TypeError, ValueError):
             label = snapshot_path.stem
+
         if label in snapshot_labels:
             label = f"{label} · {snapshot_path.name}"
+
         snapshot_labels[label] = str(snapshot_path)
 
-    st.markdown("#### Saved forecast snapshot")
-    snapshot_label = st.selectbox(
-        "Snapshot date",
-        list(snapshot_labels.keys()),
-        index=0,
-        key="forecast_snapshot_selector",
-        help="Choose a saved forecast batch. The date is the snapshot date, not the forecast target date.",
-        width="stretch",
-    )
-    snapshot_path = Path(snapshot_labels[snapshot_label])
+    st.markdown("#### Forecast snapshot")
 
+    snapshot_column, _ = st.columns([2, 3])
+
+    with snapshot_column:
+        snapshot_label = st.selectbox(
+            "Snapshot date",
+            list(snapshot_labels.keys()),
+            index=0,
+            key="forecast_snapshot_selector",
+            width="stretch",
+            help=(
+                "Choose a saved forecast batch. "
+                "The date is the snapshot date, not the forecast target date."
+            ),
+        )
+
+    snapshot_path = Path(snapshot_labels[snapshot_label])
     st.sidebar.divider()
     st.sidebar.subheader("Forecast filters")
 
@@ -1277,17 +1436,27 @@ def render_forecast_explorer() -> None:
     today = datetime.now(APP_TIMEZONE).date()
     if data_snapshot_date is not None:
         snapshot_age_days = (today - data_snapshot_date).days
-        snapshot_age_text = "future dated" if snapshot_age_days < 0 else f"{snapshot_age_days} day(s) old"
-        snap_left, snap_right = st.columns([1, 4])
-        with snap_left:
-            st.metric("Data snapshot", data_snapshot_date.strftime("%d %b %Y"))
-        with snap_right:
-            st.caption(f"Saved forecast archive · {snapshot_age_text}")
+
+        if snapshot_age_days < 0:
+            snapshot_age_text = "future dated"
+        else:
+            day_unit = "day" if snapshot_age_days == 1 else "days"
+            snapshot_age_text = f"{snapshot_age_days} {day_unit} old"
+
+        st.caption(f"Saved forecast archive | {snapshot_age_text}")
+
         with st.expander("Snapshot details", expanded=False):
             st.caption(f"Archive: {snapshot_path.name}")
-            st.caption("These predictions are saved estimates; opening the page does not recalculate them.")
+            st.caption(
+                "These predictions are saved estimates; opening the page "
+                "does not recalculate them."
+            )
+
         if snapshot_age_days > 1:
-            st.warning("This snapshot is more than one day old. Check each target date before interpreting a forecast.")
+            st.warning(
+                "This snapshot is more than one day old. "
+                "Check each target date before interpreting a forecast."
+            )
     else:
         st.caption(f"Selected archive: {snapshot_path.name}")
 
@@ -1424,7 +1593,7 @@ def render_forecast_explorer() -> None:
     metric_columns[2].metric("Median predicted price", rupees(median_predicted_price))
     metric_columns[3].metric(
         "Median price movement",
-        "n/a" if median_estimated_change is None else f"{median_estimated_change:+.2f}%",
+        metric_percentage(median_estimated_change),
     )
 
     target_dates = valid_predictions["Target_Date"].dropna().dt.date
@@ -1432,20 +1601,27 @@ def render_forecast_explorer() -> None:
         if target_dates.nunique() == 1:
             target_text = f"Target date · {target_dates.iloc[0]:%d %b %Y}"
         else:
-            target_text = f"Targets · {min(target_dates):%d %b} – {max(target_dates):%d %b %Y}"
+            min_target = min(target_dates)
+            max_target = max(target_dates)
+            if min_target.year == max_target.year:
+                target_text = f"Targets · {min_target:%d %b} – {max_target:%d %b %Y}"
+            else:
+                target_text = f"Targets · {min_target:%d %b %Y} – {max_target:%d %b %Y}"
         status_counts = valid_predictions["Target_Status"].value_counts()
         status_text = ", ".join(f"{label}: {count:,}" for label, count in status_counts.items())
         st.caption(f"{target_text}  ·  {status_text}")
 
     past_targets = int((valid_predictions["Target_Status"] == "Target date passed").sum())
     if past_targets:
-        st.warning(f"{past_targets:,} saved forecasts have target dates in the past. They remain available for outcome evaluation, not as current estimates.")
+        st.warning(
+            f"{past_targets:,} saved forecasts have target dates in the past. "
+            "They remain available for outcome evaluation, not as current estimates."
+        )
 
     if unseen_count:
         st.warning(
             f"{unseen_count:,} of {len(valid_predictions):,} visible forecasts include at least one category unseen during model training."
         )
-    # When no unseen categories are present, do not show a success banner.
 
     origin_ages = valid_predictions["Days_Since_Last_Eligible"].dropna().astype(int)
     model_versions = forecast_option_values(valid_predictions, "Model_Version")
@@ -1459,7 +1635,10 @@ def render_forecast_explorer() -> None:
             st.write(f"Origin-report age: median {origin_ages.median():.0f} days; maximum {origin_ages.max()} days before snapshot.")
             older_than_seven_days = int((origin_ages > 7).sum())
             if older_than_seven_days:
-                st.warning(f"{older_than_seven_days:,} forecasts use an origin observation more than seven days before the snapshot. Review the origin date before interpreting them.")
+                st.warning(
+                    f"{older_than_seven_days:,} forecasts use an origin observation more than seven days before the snapshot. "
+                    "Review the origin date before interpreting them."
+                )
         st.caption("Coverage tier describes historical reporting frequency, not model confidence. Forecasts are point estimates, not prediction intervals.")
 
     exact_series_keys = ["Canonical_Commodity", "State", "District", "Market", "Variety", "Grade"]
@@ -1469,22 +1648,35 @@ def render_forecast_explorer() -> None:
         st.divider()
         section("INDIVIDUAL FORECAST", f"{row['Market']} · {row['District']}, {row['State']}")
         st.caption(f"{row['Canonical_Commodity']} · {row['Variety']} · {row['Grade']}")
+        change_pct = row["Estimated_Change_Percent"]
+        delta_text = (
+            None
+            if pd.isna(change_pct) or not isfinite(float(change_pct))
+            else f"{float(change_pct):+.2f}%"
+        )
         detail_columns = st.columns(4)
         detail_columns[0].metric("Predicted price", rupees(row["Predicted_Price"]))
         detail_columns[1].metric("Origin price", rupees(row["Origin_Price"]))
-        detail_columns[2].metric("Expected movement", rupees(row["Estimated_Change"]), delta=f"{float(row['Estimated_Change_Percent']):+.2f}%")
+        detail_columns[2].metric("Expected movement", rupees(row["Estimated_Change"]), delta=delta_text)
         detail_columns[3].metric("Persistence baseline", rupees(row["Persistence_Prediction"]))
         days_since_text = "n/a" if pd.isna(row["Days_Since_Last_Eligible"]) else str(int(row["Days_Since_Last_Eligible"]))
         st.caption(
-            f"Origin {pd.Timestamp(row['Origin_Date']):%d %b %Y} · "
-            f"Target {pd.Timestamp(row['Target_Date']):%d %b %Y} · "
+            f"Origin {format_date(row['Origin_Date'])} · "
+            f"Target {format_date(row['Target_Date'])} · "
             f"{days_since_text} day(s) since last eligible report · {row['Forecasting_Tier']} coverage"
         )
         comparison = pd.DataFrame(
-            {"Price (₹ per quintal)": [float(row["Origin_Price"]), float(row["Persistence_Prediction"]), float(row["Predicted_Price"])]},
+            {
+                "Price (₹ per quintal)": [
+                    row["Origin_Price"],
+                    row["Persistence_Prediction"],
+                    row["Predicted_Price"],
+                ]
+            },
             index=["Origin price", "Persistence", "Model estimate"],
-        )
-        st.bar_chart(comparison, y="Price (₹ per quintal)", use_container_width=True)
+        ).dropna()
+        if not comparison.empty:
+            st.bar_chart(comparison, y="Price (₹ per quintal)", width="stretch")
         unseen_fields = [
             label for column, label in UNSEEN_CATEGORY_COLUMNS.items()
             if column in row.index and bool(row[column])
@@ -1536,9 +1728,11 @@ def render_forecast_explorer() -> None:
     )
     st.dataframe(
         display_frame.head(500),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={
+            "Origin date": st.column_config.DateColumn(format="DD MMM YYYY", width=135),
+            "Target date": st.column_config.DateColumn(format="DD MMM YYYY", width=135),
             "Origin price (₹)": st.column_config.NumberColumn(format="₹%.2f"),
             "Model estimate (₹)": st.column_config.NumberColumn(format="₹%.2f"),
             "Persistence baseline (₹)": st.column_config.NumberColumn(format="₹%.2f"),
@@ -1594,15 +1788,7 @@ def render_net_realisation_calculator() -> None:
 
     st.caption(f"Historical price references through {latest_available_date:%d %b %Y} · You control the assumptions")
 
-    commodity_frame = query_dataframe(
-        f"""
-        SELECT DISTINCT Canonical_Commodity AS value
-        FROM {VIEW_NAME}
-        WHERE Canonical_Commodity IS NOT NULL
-        ORDER BY value
-        """
-    )
-    commodities = commodity_frame["value"].dropna().astype(str).tolist()
+    commodities = get_commodities()
     if not commodities:
         st.caption("No commodities are available in the active database.")
         return
@@ -1680,7 +1866,8 @@ def render_net_realisation_calculator() -> None:
         market_record = latest.loc[latest["Label"] == label].iloc[0]
         historical_price_per_quintal = float(market_record["Modal_Price"])
         historical_price = historical_price_per_quintal / 100.0 if per_kg else historical_price_per_quintal
-        report_date = pd.Timestamp(market_record["Arrival_Date"]).date()
+        report_timestamp = pd.Timestamp(market_record["Arrival_Date"])
+        report_date = report_timestamp.date()
         age_days = max((latest_available_date - report_date).days, 0)
         input_key = sha1(
             f"{commodity}|{variety}|{grade}|{unit_word}|{label}|{report_date.isoformat()}".encode("utf-8")
@@ -1747,7 +1934,7 @@ def render_net_realisation_calculator() -> None:
                 "District": market_record["District"],
                 "Market name": market_record["Market"],
                 "Historical modal price (₹/quintal)": historical_price_per_quintal,
-                "Price reference date": report_date.isoformat(),
+                "Price reference date": report_timestamp,
                 "Reference age (days)": age_days,
                 f"Expected price (₹/{unit_word})": float(expected_price),
                 f"Quantity available ({unit_word})": float(quantity),
@@ -1768,6 +1955,8 @@ def render_net_realisation_calculator() -> None:
     results = pd.DataFrame(result_rows)
     net_column = "Estimated net realisation (₹)"
     per_unit_column = f"Net per original {unit_word} (₹)"
+    expected_price_column = f"Expected price (₹/{unit_word})"
+    break_even_column = f"Break-even selling price (₹/{unit_word})"
     reference_net = float(results.loc[results["Market"] == reference_market, net_column].iloc[0])
     results["Difference vs reference market (₹)"] = results[net_column] - reference_net
     results = results.sort_values(net_column, ascending=False).reset_index(drop=True)
@@ -1789,11 +1978,15 @@ def render_net_realisation_calculator() -> None:
     display_results = results.copy()
     st.dataframe(
         display_results,
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={
+            "Historical modal price (₹/quintal)": st.column_config.NumberColumn(format="₹%.2f"),
+            "Price reference date": st.column_config.DateColumn(format="DD MMM YYYY", width=135),
+            expected_price_column: st.column_config.NumberColumn(format="₹%.2f"),
             net_column: st.column_config.NumberColumn(format="₹%.2f"),
             per_unit_column: st.column_config.NumberColumn(format="₹%.2f"),
+            break_even_column: st.column_config.NumberColumn(format="₹%.2f"),
             "Gross sales after wastage (₹)": st.column_config.NumberColumn(format="₹%.2f"),
             "Commission and fees (₹)": st.column_config.NumberColumn(format="₹%.2f"),
             "Transport cost (₹)": st.column_config.NumberColumn(format="₹%.2f"),
@@ -1801,14 +1994,16 @@ def render_net_realisation_calculator() -> None:
             "Difference vs reference market (₹)": st.column_config.NumberColumn(format="₹%.2f"),
         },
     )
-    st.bar_chart(results.set_index("Market")[[net_column]], y=net_column, use_container_width=True)
+    st.bar_chart(results.set_index("Market")[[net_column]], y=net_column, width="stretch")
 
     file_slug = "_".join(
         re.sub(r"[^a-z0-9_-]+", "_", value.lower()).strip("_")
         for value in [commodity, variety, grade]
     )
+    csv_export = display_results.copy()
+    csv_export["Price reference date"] = pd.to_datetime(csv_export["Price reference date"]).dt.strftime("%Y-%m-%d")
     csv_download(
-        display_results,
+        csv_export,
         f"mandimitra_net_realisation_{file_slug}.csv",
         "calculator_results_csv",
         "Download net realisation CSV",
@@ -1903,7 +2098,7 @@ def render_methodology_page() -> None:
         st.caption("Weighted absolute percentage error (WAPE, %) against a persistence baseline that carries the origin price forward unchanged.")
         st.dataframe(
             performance,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
             column_config={
                 "Persistence WAPE": st.column_config.NumberColumn(format="%.4f%%"),
