@@ -93,6 +93,21 @@ The final test contains 1,303,157 examples.
 | 3 days | 7.4264% | 7.3795% | +0.631% |
 | 7 days | 9.7987% | 9.8246% | -0.264% |
 
+### Production profile updates
+
+The candidate population figures reported in Notebook 03 represent the original research snapshot.
+Production candidate populations are recalculated as new market
+observations become available and may differ over time.
+
+For the production snapshot dated 4 December 2026:
+
+- Broad candidate profile: 15,077 market series across 43 commodities.
+- Selected for forecasting: 11,457 market series.
+- Forecasting tiers: 4,958 Strong, 3,509 Standard and 2,990 Limited.
+
+These counts are dynamic and should not be interpreted as model-confidence
+scores. Forecasting tiers describe historical reporting coverage.
+
 The seven-day model improves RMSE but does not improve WAPE.
 This limitation must be reflected honestly in the application.
 
