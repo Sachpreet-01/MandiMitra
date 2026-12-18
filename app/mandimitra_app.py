@@ -1404,8 +1404,11 @@ def render_forecast_explorer() -> None:
             width="stretch",
             help=(
                 "Choose a saved forecast batch. "
-                "The date is the snapshot date, not the forecast target date."
-            ),
+                "Only dates with generated forecast archives appear here. "
+                "A date missing from this list may still have historical mandi "
+                "price records; it simply means no forecast was generated for that date. "
+                "The snapshot date is when the forecast was generated, "
+                "not the forecast target date."),
         )
 
     snapshot_path = Path(snapshot_labels[snapshot_label])
