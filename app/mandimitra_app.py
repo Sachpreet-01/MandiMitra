@@ -14,6 +14,7 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from calculator_logic import calculate_net_realisation  # noqa: E402
 from cloud_data_bootstrap import ensure_cloud_data, get_data_bundle_url  # noqa: E402
