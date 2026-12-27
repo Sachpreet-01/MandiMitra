@@ -1,0 +1,25 @@
+﻿"""Shared data contracts used by the MandiMitra application and pipeline."""
+
+FORECAST_REQUIRED_COLUMNS = {
+    "Canonical_Commodity",
+    "State",
+    "District",
+    "Market",
+    "Variety",
+    "Grade",
+    "Forecasting_Tier",
+    "Origin_Date",
+    "Origin_Price",
+    "Days_Since_Last_Eligible",
+    "Horizon_Days",
+    "Target_Date",
+    "Predicted_Price",
+    "Persistence_Prediction",
+    "Estimated_Change",
+    "Estimated_Change_Percent",
+    "Has_Unseen_Categories",
+    "Unseen_Category_Count",
+    "Data_Snapshot_Date",
+    "Model_Version",
+    "Model_Best_Iteration",
+}

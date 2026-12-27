@@ -17,6 +17,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from calculator_logic import calculate_net_realisation  # noqa: E402
 from cloud_data_bootstrap import ensure_cloud_data, get_data_bundle_url  # noqa: E402
+from src.data_contracts import FORECAST_REQUIRED_COLUMNS  # noqa: E402
 
 
 # ============================================================
@@ -48,8 +49,22 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
-ensure_cloud_data(PROJECT_ROOT, get_data_bundle_url())
+cloud_release = ensure_cloud_data(
+    PROJECT_ROOT,
+    get_data_bundle_url(),
+)
 
+if cloud_release is not None:
+    DATABASE_PATH = Path(cloud_release["database_path"])
+    PREDICTIONS_DIRECTORY = Path(
+        cloud_release["predictions_directory"]
+    )
+
+DATA_RELEASE_ID = (
+    cloud_release["release_id"]
+    if cloud_release is not None
+    else "local"
+)
 
 # ============================================================
 # STYLING
@@ -409,7 +424,7 @@ def query_dataframe(
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def get_database_bounds() -> tuple[date, date, int]:
+def get_database_bounds(data_release_id: str) -> tuple[date, date, int]:
     result = query_dataframe(
         f"""
         SELECT
@@ -429,7 +444,7 @@ def get_database_bounds() -> tuple[date, date, int]:
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def get_commodities() -> list[str]:
+def get_commodities(data_release_id: str) -> list[str]:
     """Return distinct canonical commodities from the active database."""
     result = query_dataframe(
         f"""
@@ -443,7 +458,7 @@ def get_commodities() -> list[str]:
 
 
 @st.cache_data(ttl=600, show_spinner=False, max_entries=256)
-def get_filter_options(
+def get_filter_options(data_release_id: str,
     column: str,
     commodity: str,
     state: str | None = None,
@@ -521,7 +536,7 @@ def build_filter_query(
 
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=64)
-def query_market_overview(
+def query_market_overview(data_release_id: str,
     where_clause: str,
     query_parameters: tuple[Any, ...],
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -573,7 +588,7 @@ def query_market_overview(
 
 
 @st.cache_data(ttl=300, show_spinner="Calculating mandi peer prices...", max_entries=24)
-def query_market_peer_history(
+def query_market_peer_history(data_release_id: str,
     where_clause: str,
     query_parameters: tuple[Any, ...],
     selected_state: str,
@@ -736,7 +751,7 @@ def percentage_above_median(frame: pd.DataFrame, column: str) -> float | None:
 
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=128)
-def get_calculator_series_options(
+def get_calculator_series_options(data_release_id: str,
     commodity: str,
     column: str,
     variety: str | None = None,
@@ -770,7 +785,7 @@ def get_calculator_series_options(
 
 
 @st.cache_data(ttl=300, show_spinner="Loading latest eligible market prices...", max_entries=128)
-def get_calculator_market_prices(
+def get_calculator_market_prices(data_release_id: str,
     commodity: str,
     variety: str,
     grade: str,
@@ -816,7 +831,7 @@ def get_calculator_market_prices(
 def render_historical_market_explorer() -> None:
     """Historical prices, selected-mandi peer comparisons and observations."""
     try:
-        first_available_date, latest_available_date, total_active_rows = get_database_bounds()
+        first_available_date, latest_available_date, total_active_rows = get_database_bounds(DATA_RELEASE_ID)
     except Exception as exc:
         st.error("MandiMitra could not open the active market database.")
         st.exception(exc)
@@ -839,7 +854,7 @@ def render_historical_market_explorer() -> None:
     st.sidebar.subheader("Market filters")
     st.sidebar.caption("Choose a commodity and narrow the market location.")
 
-    commodity_options = get_commodities()
+    commodity_options = get_commodities(DATA_RELEASE_ID)
     if not commodity_options:
         st.error("No commodities are available in the active database.")
         st.stop()
@@ -852,13 +867,13 @@ def render_historical_market_explorer() -> None:
         help="Prices are not combined across different commodities.",
     )
 
-    state_options = get_filter_options("State", commodity)
+    state_options = get_filter_options(DATA_RELEASE_ID, "State", commodity)
     state_choice = st.sidebar.selectbox("State", ["All India"] + state_options)
     state = None if state_choice == "All India" else state_choice
 
     district = None
     if state is not None:
-        district_options = get_filter_options("District", commodity, state=state)
+        district_options = get_filter_options(DATA_RELEASE_ID, "District", commodity, state=state)
         district_choice = st.sidebar.selectbox("District", ["All districts"] + district_options)
         district = None if district_choice == "All districts" else district_choice
     else:
@@ -866,19 +881,19 @@ def render_historical_market_explorer() -> None:
 
     market = None
     if state is not None and district is not None:
-        market_options = get_filter_options("Market", commodity, state=state, district=district)
+        market_options = get_filter_options(DATA_RELEASE_ID, "Market", commodity, state=state, district=district)
         market_choice = st.sidebar.selectbox("Market", ["All markets"] + market_options)
         market = None if market_choice == "All markets" else market_choice
     elif state is not None:
         st.sidebar.caption("Choose a district to narrow the market list.")
 
-    variety_options = get_filter_options(
+    variety_options = get_filter_options(DATA_RELEASE_ID,
         "Variety", commodity, state=state, district=district, market=market
     )
     variety_choice = st.sidebar.selectbox("Variety", ["All varieties"] + variety_options)
     variety = None if variety_choice == "All varieties" else variety_choice
 
-    grade_options = get_filter_options(
+    grade_options = get_filter_options(DATA_RELEASE_ID,
         "Grade",
         commodity,
         state=state,
@@ -931,7 +946,7 @@ def render_historical_market_explorer() -> None:
 
     try:
         with st.spinner("Loading market overview..."):
-            summary, trend, records = query_market_overview(
+            summary, trend, records = query_market_overview(DATA_RELEASE_ID,
                 where_clause=where_clause,
                 query_parameters=tuple(query_parameters),
             )
@@ -1040,7 +1055,7 @@ def render_historical_market_explorer() -> None:
     else:
         with st.spinner("Calculating state and national peer prices..."):
             try:
-                peer_history = query_market_peer_history(
+                peer_history = query_market_peer_history(DATA_RELEASE_ID,
                     where_clause=where_clause,
                     query_parameters=tuple(query_parameters),
                     selected_state=state,
@@ -1283,14 +1298,6 @@ def render_historical_market_explorer() -> None:
 # PAGE 2: FORECAST EXPLORER
 # ============================================================
 
-FORECAST_REQUIRED_COLUMNS = {
-    "Canonical_Commodity", "State", "District", "Market", "Variety", "Grade",
-    "Forecasting_Tier", "Origin_Date", "Origin_Price", "Days_Since_Last_Eligible",
-    "Horizon_Days", "Target_Date", "Predicted_Price", "Persistence_Prediction",
-    "Estimated_Change", "Estimated_Change_Percent", "Has_Unseen_Categories",
-    "Unseen_Category_Count", "Data_Snapshot_Date", "Model_Version",
-    "Model_Best_Iteration",
-}
 
 UNSEEN_CATEGORY_COLUMNS = {
     "Unseen_Canonical_Commodity_Category": "Commodity",
@@ -1783,7 +1790,7 @@ def render_net_realisation_calculator() -> None:
     )
 
     try:
-        _, latest_available_date, _ = get_database_bounds()
+        _, latest_available_date, _ = get_database_bounds(DATA_RELEASE_ID)
     except Exception as exc:
         st.error("The calculator could not read the active market database.")
         st.exception(exc)
@@ -1791,7 +1798,7 @@ def render_net_realisation_calculator() -> None:
 
     st.caption(f"Historical price references through {latest_available_date:%d %b %Y} · You control the assumptions")
 
-    commodities = get_commodities()
+    commodities = get_commodities(DATA_RELEASE_ID)
     if not commodities:
         st.caption("No commodities are available in the active database.")
         return
@@ -1799,18 +1806,18 @@ def render_net_realisation_calculator() -> None:
     section("1 · PRODUCE", "Choose your produce")
     produce_columns = st.columns(3)
     commodity = produce_columns[0].selectbox("Commodity", commodities, key="calc_commodity")
-    varieties = get_calculator_series_options(commodity, "Variety")
+    varieties = get_calculator_series_options(DATA_RELEASE_ID, commodity, "Variety")
     if not varieties:
         st.caption("No eligible varieties are available for this commodity.")
         return
     variety = produce_columns[1].selectbox("Variety", varieties, key=f"calc_variety_{commodity}")
-    grades = get_calculator_series_options(commodity, "Grade", variety=variety)
+    grades = get_calculator_series_options(DATA_RELEASE_ID, commodity, "Grade", variety=variety)
     if not grades:
         st.caption("No eligible grades are available for this variety.")
         return
     grade = produce_columns[2].selectbox("Grade", grades, key=f"calc_grade_{commodity}_{variety}")
 
-    latest = get_calculator_market_prices(commodity, variety, grade)
+    latest = get_calculator_market_prices(DATA_RELEASE_ID, commodity, variety, grade)
     if latest.empty:
         st.caption("No eligible positive market prices are available for this produce selection.")
         return
@@ -2041,7 +2048,7 @@ def render_methodology_page() -> None:
     )
 
     try:
-        first_date, latest_date, total_rows = get_database_bounds()
+        first_date, latest_date, total_rows = get_database_bounds(DATA_RELEASE_ID)
         status_columns = st.columns(3)
         status_columns[0].metric("Coverage begins", first_date.strftime("%d %b %Y"))
         status_columns[1].metric("Latest arrival date", latest_date.strftime("%d %b %Y"))
