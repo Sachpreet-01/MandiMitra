@@ -6,7 +6,7 @@ MandiMitra is an India-wide agricultural market intelligence and machine learnin
 
 The application uses **11,286,611 historical market-price records**, covering **45 vegetables, 2,167 distinct market names, 2,211 physical market identifiers, 546 districts, and 30 states across India**, from January 2021 to October 2025.
 
-**Live Demo:** [Open MandiMitra](https://mandimitra-p9yunvabtc39o6vutveoer.streamlit.app/)
+> **Historical deployment note:** The original V1 deployment was later updated to serve MandiMitra V2. Its URL is not a preserved V1 demo. Refer to the root README for the current application.
 
 **GitHub Repository:** [Sachpreet-01/MandiMitra](https://github.com/Sachpreet-01/MandiMitra)
 
@@ -245,14 +245,15 @@ Install dependencies:
 python -m pip install -r requirements.txt
 ```
 
-Launch the application:
+## Historical source status
 
-```bash
-streamlit run app/streamlit_app.py
-```
+This document describes the original MandiMitra V1 application.
 
-The application will open in your browser.
+Its source code is preserved in this repository at
+`app/v1_archive/streamlit_app.py` for historical reference.
 
+This is not the active V2 application or its deployment entry point.
+For current setup and launch instructions, refer to the root README.
 ---
 
 ## Repository Structure
@@ -261,7 +262,8 @@ The application will open in your browser.
 MandiMitra/
 │
 ├── app/
-│   └── streamlit_app.py
+│   └── v1_archive/
+│       └── streamlit_app.py
 │
 ├── data/
 │   ├── app/
@@ -274,13 +276,14 @@ MandiMitra/
 │   └── data_audit.md
 │
 ├── models/
-│   ├── lightgbm_q10.pkl
-│   ├── lightgbm_q50.pkl
-│   ├── lightgbm_q90.pkl
-│   ├── lightgbm_regression.pkl
-│   ├── xgboost_regression.pkl
-│   ├── commodity_calibration.csv
-│   └── metadata.json
+│   └── v1_archive/
+│       ├── lightgbm_q10.pkl
+│       ├── lightgbm_q50.pkl
+│       ├── lightgbm_q90.pkl
+│       ├── lightgbm_regression.pkl
+│       ├── xgboost_regression.pkl
+│       ├── commodity_calibration.csv
+│       └── metadata.json
 │
 ├── notebooks/
 │   ├── 01_data_source_audit.ipynb
@@ -293,8 +296,8 @@ MandiMitra/
 │   └── 07_relative_market_performance.ipynb
 │
 ├── tests/
-│   └── model_artifact_smoke_test.py
-│
+│   └── v1_archive/
+│       └── validate_model_artifacts.py
 ├── requirements.txt
 └── README.md
 ```

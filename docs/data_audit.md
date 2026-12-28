@@ -1,5 +1,15 @@
 # MandiMitra – Data Audit Report
 
+
+> **Historical research record:** This document consolidates audits and
+> analyses from different stages of MandiMitra's development. Its early
+> sections describe the initial six-commodity research scope, older
+> source snapshots and historical dataset cutoffs. Those figures are
+> retained as part of the project's research history; they do not describe
+> the current V2 commodity scope or active production data. For the
+> current application, data pipeline and forecasting status, see
+> `README.md` and `PROJECT_EVOLUTION.md`.
+
 ## 1. Project Data Scope
 
 **Project:** MandiMitra<br>
@@ -434,7 +444,7 @@ The next stage will identify suitable forecasting series using explicit historic
 
 ## 7. Forecasting Series Selection and Vegetable Expansion
 
-**Notebook:** `notebooks/03_forecasting_series_selection.ipynb`
+**Notebook:** `notebooks/v1_archive/03_forecasting_series_selection.ipynb`
 
 ### Objective
 

@@ -45,13 +45,24 @@ The following tools remain outside this research archive:
 They are retained as historical backfill and dataset-construction
 tooling, not as routine daily jobs.
 
+
 ## Current production pipeline
 
-The daily ingestion path is:
+Routine daily ingestion and incremental processing are
+orchestrated through:
+
+- `scripts/run_daily_update.py`
+
+The wrapper runs the following stages in sequence:
 
 1. `src/ingestion/sync_current_prices.py`
 2. `src/processing/build_incremental_modeling_data.py`
-3. `scripts/run_daily_update.ps1`
 
-Historical investigations must not be confused with this
-production execution path.
+It identifies the newly created ingestion run and passes that
+exact run ID to the processing stage.
+
+The daily pipeline is operator-run. It is not a scheduled or
+fully automated cloud process.
+
+Historical backfills and research audits are separate from
+routine daily updates.

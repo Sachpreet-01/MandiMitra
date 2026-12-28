@@ -2,7 +2,7 @@
 
 This document records how MandiMitra grew from an initial working market-intelligence application into a broader agricultural data and forecasting system. The public project is presented under one name: **MandiMitra**.
 
-The development story has two major stages. The first established a useful market-exploration product. The second strengthened the data foundation, expanded the analytical scope, and redesigned the forecasting problem. The intended outcome is one integrated application that brings the strongest parts of both stages together.
+The development story has two major stages. The first established a useful market-exploration product. The second strengthened the data foundation, expanded the analytical scope, and redesigned the forecasting problem. These stages now form the current MandiMitra V2 application: the earlier product experience is supported by a broader data foundation, production processing and same-market forecasting. This document distinguishes the original research and application from the capabilities implemented in V2.
 
 ## 1. The first working application: market intelligence
 
@@ -14,9 +14,7 @@ The first application introduced three user-facing capabilities:
 - **Market Performance Outlook:** compare a market's expected performance with its peer markets.
 - **Net Realisation Calculator:** estimate the amount a farmer may retain after accounting for relevant costs.
 
-The application used a historical AGMARKNET-derived dataset covering 45 vegetables, more than 11 million observations, and data through 31 October 2025. It was built with Streamlit and deployed as a working application:
-
-[Open the earlier MandiMitra application](https://mandimitra-p9yunvabtc39o6vutveoer.streamlit.app/)
+The application used a historical AGMARKNET-derived dataset covering 45 vegetables, more than 11 million observations, and data through 31 October 2025. It was built with Streamlit and deployed as a working application. That deployment was later updated to serve MandiMitra V2. The current live application is linked in the root README. The original V1 source and documentation are retained in this repository for historical reference.
 
 ### An important modelling lesson
 
@@ -67,49 +65,65 @@ The evaluated forecasting population currently covers 42 commodities. The presen
 
 ## 3. How the two stages fit into one MandiMitra
 
-The stages are not two unrelated projects, and they should not be presented as two competing products. They contribute different parts of one product direction:
+The two stages contribute different parts of the current MandiMitra application. The earlier application established the user-facing market-exploration and calculator experience. The V2 work strengthened the data foundation, introduced a maintained ingestion and processing pipeline, and developed a separately evaluated same-market forecasting system.
 
-| Capability | Contribution from the earlier application | Contribution from the expanded data and modelling work | Intended unified experience |
-|---|---|---|---|
-| Historical price exploration | Established the user-facing explorer and market filters | Provides broader coverage and a conflict-aware active data layer | Explore historical prices using the improved data foundation |
-| Market comparison | Established peer-relative market analysis | Provides a more systematic source and quality layer; peer calculations still require integration and validation | Compare markets using clearly defined comparable observations |
-| Short-term forecasting | Established the idea of actionable market outlooks through peer-relative forecasts | Adds a separately evaluated 1-, 3-, and 7-day same-market price forecasting system | Present same-market price forecasts as a distinct feature, with eligibility and uncertainty/limitations explained |
-| Net realisation | Established the farmer-oriented calculator experience | Enables future connection to the newer price data, subject to integration and staleness checks | Estimate net realisation using clearly labelled market-price inputs and cost assumptions |
-| Data updates | Relied primarily on a prepared historical dataset | Adds API ingestion, validation, reconciliation, and incremental processing | Keep the unified application supplied by a reproducible and maintainable data pipeline |
+The current Streamlit application brings the active capabilities together.
+
+| Capability | Earlier work | Current V2 implementation |
+|---|---|---|
+| Historical price exploration | Established the historical market explorer and filters | Uses the expanded conflict-aware daily market-price data layer |
+| Market comparison | Developed peer-relative market analysis | Compares like-for-like observations using commodity, variety, grade and arrival date |
+| Short-term forecasting | Experimented with peer-relative quantile forecasting | Provides saved 1-, 3- and 7-day same-market price estimates |
+| Net realisation | Established the calculator experience | Provides the calculator with selectable market references and user-controlled price and cost assumptions |
+| Data updates | Relied primarily on prepared historical data | Uses official-source ingestion, validation, reconciliation and incremental processing |
+| Application publication | Used prepared application datasets | Uses a validated, versioned data bundle for the hosted application |
 
 ### Keep the forecasting objectives separate
 
-The peer-relative model and the same-market price model answer different questions:
+The earlier peer-relative forecasting experiment and the current same-market forecasting system answer different questions:
 
 - **Peer-relative outlook:** how might one market's price compare with comparable markets?
 - **Same-market forecast:** what price might this exact market series report on a future calendar date?
 
-Their targets, baselines, evaluation metrics, and interpretations differ. Their scores must not be combined into one leaderboard or presented as though one model replaced the other on an identical task. The unified application may retain both insights, but each must be labelled and evaluated separately. Any peer-relative feature brought into the integrated application must first be rebuilt or verified against the active data layer.
+Their targets, baselines, evaluation metrics and interpretations differ. The earlier peer-relative quantile model is part of the project's research history; it should not be combined with the V2 same-market model results.
+
+The current Historical Market Explorer retains historical peer-market comparison as an analytical feature. That comparison is distinct from predicting future relative market performance.
 
 ## 4. Current implementation status
 
 ### Established work
 
-- A working historical market-intelligence application was built and deployed.
-- The historical explorer, peer-relative outlook, and net-realisation calculator were implemented in the earlier application.
-- The broader historical data foundation, commodity mapping, audits, and reconciliation work were developed.
-- The conflict-aware daily dataset and incremental ingestion/processing workflow were implemented.
-- Seven notebooks document time-series analysis, dataset construction, forecasting design, baseline evaluation, model training, and final test evaluation.
-- The same-market forecasting models were trained and evaluated on a held-out chronological test period.
+- The active V2 Streamlit application integrates the Historical Market Explorer, Forecast Explorer, Net Realisation Calculator, and Methodology and Limitations pages.
+- The data foundation includes national commodity mapping, source audits, reconciliation and conflict-aware daily market-price records.
+- An official-source ingestion and incremental processing workflow is implemented.
+- The active market-price view is provided through DuckDB and backed by Parquet data.
+- Forecast candidate profiles and leakage-safe feature-generation workflows are available as separate production scripts.
+- The selected same-market LightGBM models support 1-, 3- and 7-calendar-day inference.
+- Forecast generation uses saved model artifacts and produces dated forecast outputs.
+- Forecast outcome monitoring matches saved forecasts to eligible actual prices using exact target-date matching.
+- The application has a cloud data-bootstrap process that validates and activates versioned data bundles.
+- Seven research notebooks document the development, dataset construction, baseline evaluation, model selection and final test evaluation.
+- The final chronological test evaluation covers 1,303,157 examples and reports both improvements and limitations relative to persistence.
 
-### Integration still required
+### Operational considerations and remaining improvements
 
-The current repository is not yet the finished unified application. The remaining work includes:
+The application and production data workflows are integrated, but routine updates are operator-run.
 
-1. Extract the exact notebook feature-generation and series-eligibility logic into reusable production modules.
-2. Build and validate production inference using the saved forecasting models.
-3. Connect the historical explorer and calculator to the newer active data layer.
-4. Decide whether and how to reintroduce the peer-relative outlook after validating its inputs and calculations against the newer data.
-5. Bring the capabilities into one application with consistent navigation, explanations, freshness indicators, and limitations.
-6. Configure reliable automated data updates and deploy the integrated application within the project's zero-cost constraint.
+A normal publication cycle requires the operator to:
 
-Until those steps are complete, the earlier deployed application and the newer data/forecasting pipeline should be described as completed stages of MandiMitra's development, not as a single fully integrated live service.
+1. Run the daily ingestion and incremental processing workflow.
+2. Rebuild the forecasting candidate profile for the latest successfully processed snapshot.
+3. Build the latest forecasting features.
+4. Generate saved forecasts using the selected models.
+5. Publish a validated application data bundle.
+6. Update the hosted application's bundle reference when a new release is ready.
+
+Forecast outcome monitoring is run when the required actual target-date observations become available.
+
+A fully unattended scheduler or hosted orchestration service has not been established as part of the current workflow. Automating the operator-run publication cycle is a possible future improvement; it should not be confused with the functioning application and data pipeline that already exist.
+
+Future work can also examine broader forecast coverage, additional evaluation periods and model improvements. Any changes to model selection must continue to use training and validation data rather than tuning against the held-out test results.
 
 ## 5. Portfolio summary
 
-**MandiMitra is an agricultural market-intelligence and price-forecasting project built around India's mandi data. It began as a deployed application for historical price exploration, peer-market comparison, and net-realisation analysis. It then expanded into a national data-engineering pipeline with source reconciliation, conflict-aware daily prices, incremental API ingestion, and same-market short-term forecasting. The ongoing integration brings these capabilities toward one coherent platform, with separate and clearly evaluated approaches for peer-relative market insights and direct price forecasts.**
+**MandiMitra is an India-wide agricultural market-intelligence and decision-support project. It combines historical mandi price exploration, like-for-like market comparison, a net realisation calculator and saved same-market price forecasts. Its data foundation includes official-source ingestion, reconciliation, conflict-aware daily prices and incremental processing. The integrated Streamlit application is supplied through validated data bundles. The project also documents the limits of its forecasting results, including the fact that the 7-day model did not improve WAPE over persistence in the final test evaluation.**

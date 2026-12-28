@@ -26,10 +26,14 @@ __pycache__/
 
 # ==========================================
 # Generated reports and model evaluations
-# Production model artifacts will be
-# handled separately for cloud deployment.
+# Retain only the required production inference model package.
 # ==========================================
-/reports/
+/reports/*
+!/reports/forecasting/
+/reports/forecasting/*
+!/reports/forecasting/model_artifacts_v1/
+/reports/forecasting/model_artifacts_v1/*
+!/reports/forecasting/model_artifacts_v1/mandimitra_models_v1.zip
 
 # ==========================================
 # Local development settings

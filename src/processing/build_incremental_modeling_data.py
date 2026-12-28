@@ -21,11 +21,15 @@ import csv
 import json
 import os
 import sys
+import uuid
 from datetime import datetime, timezone, date
 from pathlib import Path
 from typing import Any
 
 import duckdb
+
+from .publication import publish_file_set, recover_file_publication
+from src.pipeline_lock import PipelineLockError, pipeline_lock
 
 
 # -----------------------------------------------------------------------------
@@ -59,6 +63,7 @@ INCREMENTAL_MODEL_ROOT = (
 PROCESSING_MANIFEST = INCREMENTAL_MODEL_ROOT / "processing_manifest.csv"
 ACTIVE_DB = ROOT / "data" / "processed" / "modeling" / "active_market_prices.duckdb"
 ACTIVE_SUMMARY = ROOT / "data" / "processed" / "modeling" / "active_dataset_manifest.json"
+PUBLICATION_JOURNAL = ACTIVE_DB.parent / ".processing_publication.journal.json"
 
 TEST_ROOT = ROOT / "data" / "staging" / "current_price_sync_processing_test"
 
@@ -685,8 +690,17 @@ def build_one_date(
 # Active dataset view
 # -----------------------------------------------------------------------------
 
-def build_active_database(processed_rows: list[dict[str, str]]) -> dict[str, Any]:
+def build_active_database(
+    processed_rows: list[dict[str, str]],
+) -> tuple[Path, dict[str, Any]]:
+    """
+    Prepare and validate a temporary active database.
+
+    The caller is responsible for publishing the returned database together
+    with the processing manifest and active dataset summary.
+    """
     historical_files = sorted(HISTORICAL_MODEL_DIR.glob("*.parquet"))
+
     if not historical_files:
         raise FileNotFoundError(
             f"No historical conflict-aware modelling Parquet files found in {HISTORICAL_MODEL_DIR}"
@@ -696,7 +710,11 @@ def build_active_database(processed_rows: list[dict[str, str]]) -> dict[str, Any
         row for row in processed_rows
         if row.get("Status") in SUCCESS_PROCESSING_STATUSES
     ]
-    refreshed_dates = sorted({row["Arrival_Date"] for row in valid_rows})
+
+    refreshed_dates = sorted({
+        row["Arrival_Date"] for row in valid_rows
+    })
+
     incremental_files = sorted({
         Path(row["Modelling_Parquet_Path"])
         for row in valid_rows
@@ -707,6 +725,7 @@ def build_active_database(processed_rows: list[dict[str, str]]) -> dict[str, Any
     for row in valid_rows:
         expected = int(row.get("Modelling_Rows") or 0)
         raw_path = (row.get("Modelling_Parquet_Path") or "").strip()
+
         if expected > 0 and (not raw_path or not Path(raw_path).is_file()):
             raise FileNotFoundError(
                 f"Processed manifest expects {expected:,} modelling rows for "
@@ -714,16 +733,21 @@ def build_active_database(processed_rows: list[dict[str, str]]) -> dict[str, Any
             )
 
     ACTIVE_DB.parent.mkdir(parents=True, exist_ok=True)
+
     temp_db = ACTIVE_DB.with_name(
         f"{ACTIVE_DB.stem}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}.tmp.duckdb"
     )
-    if temp_db.exists():
-        temp_db.unlink()
+
+    temp_db.unlink(missing_ok=True)
 
     con = duckdb.connect(str(temp_db))
     con.execute("SET threads = 1")
+
     try:
-        con.execute("CREATE TABLE active_refreshed_dates (Arrival_Date DATE PRIMARY KEY)")
+        con.execute(
+            "CREATE TABLE active_refreshed_dates (Arrival_Date DATE PRIMARY KEY)"
+        )
+
         if refreshed_dates:
             con.executemany(
                 "INSERT INTO active_refreshed_dates VALUES (?)",
@@ -731,6 +755,7 @@ def build_active_database(processed_rows: list[dict[str, str]]) -> dict[str, Any
             )
 
         historical_sql = sql_file_list(historical_files)
+
         historical_select = f"""
             SELECT *
             FROM read_parquet({historical_sql}, union_by_name = TRUE)
@@ -741,6 +766,7 @@ def build_active_database(processed_rows: list[dict[str, str]]) -> dict[str, Any
 
         if incremental_files:
             incremental_sql = sql_file_list(incremental_files)
+
             combined_query = (
                 historical_select
                 + "\nUNION ALL BY NAME\n"
@@ -753,8 +779,8 @@ def build_active_database(processed_rows: list[dict[str, str]]) -> dict[str, Any
             "CREATE VIEW active_daily_market_prices AS " + combined_query
         )
 
-        # Validate only refreshed dates, avoiding a full scan of the 32m-row
-        # historical body during each incremental run.
+        # Reconcile the refreshed dates without scanning the entire
+        # historical dataset on every incremental update.
         actual_by_date = con.execute(
             """
             SELECT CAST(Arrival_Date AS DATE) AS Arrival_Date, COUNT(*) AS Rows
@@ -765,13 +791,21 @@ def build_active_database(processed_rows: list[dict[str, str]]) -> dict[str, Any
             GROUP BY 1
             """
         ).fetchall()
-        actual_counts = {str(day): int(count) for day, count in actual_by_date}
+
+        actual_counts = {
+            day.isoformat(): int(count)
+            for day, count in actual_by_date
+        }
+
         errors = []
+
         for row in valid_rows:
             expected = int(row.get("Modelling_Rows") or 0)
             actual = actual_counts.get(row["Arrival_Date"], 0)
+
             if actual != expected:
                 errors.append((row["Arrival_Date"], expected, actual))
+
         if errors:
             raise AssertionError(
                 "Active view does not reconcile on refreshed dates: "
@@ -791,20 +825,16 @@ def build_active_database(processed_rows: list[dict[str, str]]) -> dict[str, Any
             "replacement_date_validation": "PASSED",
             "historical_files_modified": False,
         }
+
     except Exception:
         con.close()
-        if temp_db.exists():
-            temp_db.unlink()
+        temp_db.unlink(missing_ok=True)
         raise
+
     else:
         con.close()
-        os.replace(temp_db, ACTIVE_DB)
 
-    temp_summary = ACTIVE_SUMMARY.with_suffix(".json.tmp")
-    ACTIVE_SUMMARY.parent.mkdir(parents=True, exist_ok=True)
-    temp_summary.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    atomic_replace(temp_summary, ACTIVE_SUMMARY)
-    return summary
+    return temp_db, summary
 
 
 # -----------------------------------------------------------------------------
@@ -840,6 +870,10 @@ def main() -> int:
         raise ValueError("Use either --test-date or --ingestion-run-id, not both.")
     if args.ingestion_run_id and not args.ingestion_run_id.strip():
         raise ValueError("--ingestion-run-id cannot be empty.")
+    if not args.dry_run and PUBLICATION_JOURNAL.is_file():
+        print("\nRecovering an interrupted processing publication...")
+        recover_file_publication(PUBLICATION_JOURNAL)
+
     if not INGESTION_MANIFEST.is_file():
         raise FileNotFoundError(INGESTION_MANIFEST)
     if not HISTORICAL_MODEL_DIR.is_dir():
@@ -929,7 +963,10 @@ def main() -> int:
         print("\nDRY RUN: no files or databases were written.")
         return 0
 
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_id = (
+        datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        + "_" + uuid.uuid4().hex
+    )
     test_mode = bool(args.test_date)
     if test_mode:
         run_root = TEST_ROOT / run_id
@@ -1025,13 +1062,18 @@ def main() -> int:
 
     # Preserve prior processed dates not present in the latest ingestion manifest.
     existing_by_date: dict[str, dict[str, str]] = {}
+
     if PROCESSING_MANIFEST.is_file():
         for row in read_csv_dicts(PROCESSING_MANIFEST):
             day_text = (row.get("Arrival_Date") or "").strip()
+
             if day_text:
                 existing_by_date[day_text] = row
+
     for row in new_rows:
-        existing_by_date[row["Arrival_Date"]] = {k: str(v) for k, v in row.items()}
+        existing_by_date[row["Arrival_Date"]] = {
+            k: str(v) for k, v in row.items()
+        }
 
     fieldnames = [
         "Arrival_Date", "Status", "Source_Run_ID", "Mapping_SHA256", "Ingestion_Status",
@@ -1041,10 +1083,145 @@ def main() -> int:
         "Source_Parquet_Path", "Canonical_Parquet_Path", "Modelling_Parquet_Path",
         "Processed_At_UTC", "Run_ID",
     ]
-    final_manifest_rows = [existing_by_date[k] for k in sorted(existing_by_date)]
-    write_csv_atomic(PROCESSING_MANIFEST, final_manifest_rows, fieldnames)
 
-    active_summary = build_active_database(final_manifest_rows)
+    final_manifest_rows = [
+        existing_by_date[k] for k in sorted(existing_by_date)
+    ]
+
+    publication_tag = datetime.now(timezone.utc).strftime(
+        "%Y%m%dT%H%M%S%fZ"
+    )
+
+    staged_manifest = PROCESSING_MANIFEST.with_name(
+        f".{PROCESSING_MANIFEST.name}.{publication_tag}.staged"
+    )
+
+    staged_summary = ACTIVE_SUMMARY.with_name(
+        f".{ACTIVE_SUMMARY.name}.{publication_tag}.staged"
+    )
+
+    staged_database: Path | None = None
+
+    try:
+        # Prepare and validate the temporary database first.
+        staged_database, active_summary = build_active_database(
+            final_manifest_rows
+        )
+
+        # Prepare the two accompanying files without publishing them.
+        write_csv_atomic(
+            staged_manifest,
+            final_manifest_rows,
+            fieldnames,
+        )
+
+        staged_summary.write_text(
+            json.dumps(active_summary, indent=2),
+            encoding="utf-8",
+        )
+
+        def validate_published_state() -> None:
+            """Verify the complete published file set."""
+            published_manifest = read_csv_dicts(PROCESSING_MANIFEST)
+
+            if len(published_manifest) != len(final_manifest_rows):
+                raise RuntimeError(
+                    "Published processing manifest row count does not match."
+                )
+
+            for expected, actual in zip(
+                final_manifest_rows,
+                published_manifest,
+            ):
+                for field in fieldnames:
+                    if (expected.get(field) or "") != (actual.get(field) or ""):
+                        raise RuntimeError(
+                            f"Published processing manifest mismatch in {field}."
+                        )
+
+            published_summary = json.loads(
+                ACTIVE_SUMMARY.read_text(encoding="utf-8")
+            )
+
+            if published_summary != active_summary:
+                raise RuntimeError(
+                    "Published active dataset summary does not match."
+                )
+
+            connection = duckdb.connect(
+                str(ACTIVE_DB),
+                read_only=True,
+            )
+
+            try:
+                connection.execute(
+                    "SELECT * FROM active_daily_market_prices LIMIT 0"
+                )
+
+                valid_published_rows = [
+                    row for row in final_manifest_rows
+                    if row.get("Status") in SUCCESS_PROCESSING_STATUSES
+                ]
+
+                refreshed = sorted({
+                    row["Arrival_Date"]
+                    for row in valid_published_rows
+                })
+
+                if refreshed:
+                    placeholders = ", ".join("?" for _ in refreshed)
+
+                    query = f"""
+                        SELECT
+                            CAST(Arrival_Date AS DATE) AS Arrival_Date,
+                            COUNT(*) AS Rows
+                        FROM active_daily_market_prices
+                        WHERE CAST(Arrival_Date AS DATE) IN ({placeholders})
+                        GROUP BY 1
+                    """
+
+                    actual_rows = connection.execute(
+                        query,
+                        [validate_date_text(value) for value in refreshed],
+                    ).fetchall()
+
+                    actual_counts = {
+                        day.isoformat(): int(count)
+                        for day, count in actual_rows
+                    }
+
+                    for row in valid_published_rows:
+                        expected = int(row.get("Modelling_Rows") or 0)
+                        actual = actual_counts.get(row["Arrival_Date"], 0)
+
+                        if actual != expected:
+                            raise RuntimeError(
+                                "Published database row count mismatch for "
+                                f"{row['Arrival_Date']}: "
+                                f"expected {expected:,}, got {actual:,}."
+                            )
+
+            finally:
+                connection.close()
+
+        # The processing manifest is published last. The recovery journal
+        # remains present until the complete replacement has been validated.
+        publish_file_set(
+            replacements=[
+                (staged_database, ACTIVE_DB),
+                (staged_summary, ACTIVE_SUMMARY),
+                (staged_manifest, PROCESSING_MANIFEST),
+            ],
+            journal_path=PUBLICATION_JOURNAL,
+            validate_published=validate_published_state,
+        )
+
+    finally:
+        if staged_database is not None:
+            staged_database.unlink(missing_ok=True)
+
+        staged_manifest.unlink(missing_ok=True)
+        staged_summary.unlink(missing_ok=True)
 
     print("\n" + "=" * 76)
     print("INCREMENTAL MODELLING BUILD COMPLETED")
@@ -1063,7 +1240,19 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        if any(
+            argument in sys.argv
+            for argument in ("--dry-run", "--help", "-h")
+        ):
+            raise SystemExit(main())
+
+        with pipeline_lock():
+            raise SystemExit(main())
+
+    except PipelineLockError as exc:
+        print(f"\nINCREMENTAL BUILD FAILED: {exc}", file=sys.stderr)
+        raise SystemExit(2)
+
     except Exception as exc:
         print(f"\nINCREMENTAL BUILD FAILED: {exc}", file=sys.stderr)
         raise

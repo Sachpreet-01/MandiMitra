@@ -23,7 +23,7 @@ alt.data_transformers.disable_max_rows()
 # Paths and constants
 # ----------------------------------------------------------------------
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 DATA_PATH = ROOT / "data" / "app" / "market_comparison_app.parquet"
 INFERENCE_PATH = ROOT / "data" / "inference" / "mandimitra_historical_market_rankings.parquet"
 

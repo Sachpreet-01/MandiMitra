@@ -19,12 +19,15 @@ import csv
 import gzip
 import json
 import sys
+import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+
+from src.pipeline_lock import PipelineLockError, pipeline_lock
 
 from .api_client import DataGovClient
 from .config import PROJECT_ROOT, settings
@@ -572,8 +575,9 @@ def main() -> int:
 
     client = DataGovClient()
 
-    run_id = datetime.now(timezone.utc).strftime(
-        "%Y%m%dT%H%M%SZ"
+    run_id = (
+        datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        + "_" + uuid.uuid4().hex
     )
 
     failures = []
@@ -639,4 +643,16 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        if any(
+            argument in sys.argv
+            for argument in ("--dry-run", "--help", "-h")
+        ):
+            raise SystemExit(main())
+
+        with pipeline_lock():
+            raise SystemExit(main())
+
+    except PipelineLockError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(2)
